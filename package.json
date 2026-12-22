@@ -1,0 +1,27 @@
+{
+  "name": "moodstems",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Layer your music stems by mood in the browser, then play them in your web game: calm, tense, battle, always in time.",
+  "keywords": ["adaptive-music", "interactive-music", "game-audio", "stems", "web-audio", "game-development", "vertical-layering"],
+  "license": "MIT",
+  "author": "jackychenlu",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" }
+  },
+  "files": ["dist", "README.zh-TW.md"],
+  "scripts": {
+    "build": "tsc && node scripts/build.mjs",
+    "test": "npm run build && node --test \"test/*.test.mjs\""
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0",
+    "node-web-audio-api": "^2.3.0",
+    "typescript": "^7.1.2"
+  }
+}
