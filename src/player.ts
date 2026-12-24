@@ -247,7 +247,7 @@ export class Player {
    */
   end(options: EndOptions = {}): number {
     const now = this.context.currentTime;
-    if (!this.gate) return Math.max(0, ...this.shots.map(({ until }) => until - now));
+    if (!this.gate) return Math.max(0, (this.leaving?.until ?? 0) - now, ...this.shots.map(({ until }) => until - now));
     const { ending } = this.project;
     const start = this.nextBoundary(options.on ?? 'bar', now + LOOKAHEAD);
     const fade = Math.max(MIN_FADE, options.fade ?? (ending ? 0.05 : this.project.fadeBeats * secondsPerBeat(this.project)));

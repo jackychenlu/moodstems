@@ -38,6 +38,7 @@ startButton.onclick = () => music.play(); // browsers need a click or tap first
 music.setMood('battle');   // waits for the next bar, or whatever the project says
 music.setIntensity(0.7);   // or follow your game's own danger value, right away
 
+// later, while it plays
 music.hit('boss');         // on top of the music, on the next beat
 music.end();               // the next bar brings the ending
 ```

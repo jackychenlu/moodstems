@@ -86,7 +86,9 @@ test('end() without an ending fades out from the bar', async () => {
   const { ending, ...rest } = full({ fadeBeats: 2 });
   const music = player(context, rest);
   music.play({ intro: false });
-  const out = await render(context, [{ time: 0.5, run: () => music.end() }]);
+  const left = [];
+  const out = await render(context, [{ time: 0.5, run: () => left.push(music.end()) }, { time: 2.5, run: () => left.push(music.end()) }]);
+  near(left[0] - left[1], 2, 'asking again counts the same fade', 0.01);
   near(out[START + BAR + RATE / 2], 0.5, 'halfway', 1e-3);
   near(out[START + BAR + RATE + 10], 0, 'gone');
   assert.ok(biggestStep(out, START + 600) < 1e-4);

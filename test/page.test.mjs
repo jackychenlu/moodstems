@@ -225,7 +225,7 @@ test('an intro, an ending and hits can be added, set, checked, saved in the zip 
     { file: 'lead-in.wav', bars: 2, gain: 1 }, { file: 'end.wav', gain: 1.5 },
     [{ name: 'boss', file: 'boss.wav', gain: 1, on: 'beat', duck: 0.25 }, { name: 'win', file: 'boss-2.wav', gain: 1, on: 'now', duck: 0.6 }],
   ]);
-  assert.match(page.$('#use pre').textContent, /music\.hit\("boss"\);\nmusic\.end\(\);/);
+  assert.match(page.$('#use pre').textContent, /onBigMoment = \(\) => music\.hit\("boss"\);\nconst onGameOver = \(\) => music\.end\(\);/);
 
   page.button('Save everything as .zip').click();
   await page.until(() => page.saved.at(-1).name.endsWith('.zip'), 'the zip');
