@@ -5,8 +5,9 @@
 <title>MoodStems example</title>
 <style>body{font:18px/1.6 system-ui,sans-serif;margin:24px;max-width:600px}button{font:inherit;padding:10px 18px;margin:0 6px 10px 0}input{width:100%}</style>
 <!-- Serve this folder over http, for instance: npx serve . -->
-<button id="play">Play</button>
+<button id="play">Play</button><button id="end">End</button>
 <div id="moods"></div>
+<div id="hits"></div>
 <input id="intensity" type="range" min="0" max="1" step="0.01" value="0" aria-label="Intensity">
 <p id="status">Loading…</p>
 <script type="module">
@@ -26,6 +27,13 @@ try {
     button.onclick = () => { music.setMood(name); $('intensity').value = music.intensity; };
     $('moods').append(button);
   }
+  for (const { name } of music.project.hits ?? []) {
+    const button = document.createElement('button');
+    button.textContent = `! ${name}`;
+    button.onclick = () => music.hit(name);
+    $('hits').append(button);
+  }
+  $('end').onclick = () => { music.end(); $('play').textContent = 'Play'; };
   $('intensity').oninput = (event) => music.setIntensity(Number(event.target.value));
 } catch (error) {
   $('status').textContent = location.protocol === 'file:' ? 'Browsers block music loaded from file://. Serve this folder over http.' : error.message;

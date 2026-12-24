@@ -67,6 +67,10 @@ label input,label select{width:100%;min-height:44px;border:0;border-radius:10px;
 #checks li button{justify-self:start}
 #moodlist li{display:flex;gap:8px;align-items:end}#moodlist label{flex:1}
 #moods-edit>button,#timing>button{margin-top:12px}
+#partlist{list-style:none;margin:0;padding:0;display:grid;gap:18px}
+#partlist li{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding-top:14px;border-top:1px solid var(--raised)}
+#partlist h3{margin:0;font-size:17px;line-height:1.3;overflow-wrap:anywhere}
+#partlist p{overflow-wrap:anywhere}
 .stackv{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 pre{margin:0;overflow-x:auto;background:var(--ink);border-radius:10px;padding:14px;font:14px/1.55 ui-monospace,Menlo,Consolas,monospace}
 
@@ -103,6 +107,7 @@ footer>div{max-width:1208px;margin:auto;display:flex;align-items:center;gap:14px
     <section id="checks"><h2></h2><ul></ul><p></p></section>
     <section id="timing"></section>
     <section id="moods-edit"></section>
+    <section id="extras"></section>
     <section id="use"></section>
   </aside>
 </main>
