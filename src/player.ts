@@ -1,10 +1,13 @@
 import { bakeStem } from './bake.js';
-import { levelAt, loopFrames, parseProject, secondsPerBeat, type Project, type SwitchOn } from './format.js';
+import { introFrames, levelAt, loopFrames, parseProject, partsOf, secondsPerBeat, type Project, type SwitchOn } from './format.js';
 
 /** Changes are scheduled this far ahead, so the audio thread always has them in time. */
 const LOOKAHEAD = 0.03;
 /** The shortest fade. Anything quicker clicks. */
 const MIN_FADE = 0.01;
+/** How fast the loop makes room for a hit, and how fast it comes back. */
+const DUCK = 0.03;
+const UNDUCK = 0.4;
 
 /** A value that moves along straight lines over time and can be cut and sent elsewhere at any point. */
 class Line {
@@ -63,12 +66,43 @@ export interface ChangeOptions {
   fade?: number;
 }
 
+export interface PlayOptions {
+  /** Seconds into the loop. Skips the intro. */
+  from?: number;
+  /** False starts with the loop itself. */
+  intro?: boolean;
+}
+
+export interface EndOptions {
+  /** When the loop gives way. The next bar unless you say otherwise. */
+  on?: SwitchOn;
+  /** Length of the loop's fade in seconds. Short when there is an ending to take over. */
+  fade?: number;
+}
+
+export interface HitOptions {
+  /** When it starts, instead of what the project says. */
+  on?: SwitchOn;
+  /** Extra gain for this one time. */
+  gain?: number;
+}
+
+/** Audio for the parts that play once, in the order of the project. */
+export interface Extras {
+  intro?: AudioBuffer;
+  ending?: AudioBuffer;
+  hits?: AudioBuffer[];
+}
+
 export interface PlayerOptions {
   /** Where the music goes. Defaults to the speakers. */
   output?: AudioNode;
+  extras?: Extras;
 }
 
 interface Voice { source: AudioBufferSourceNode; fader: Fader }
+/** Something that plays once and can still be cut short. */
+interface Shot { source: AudioBufferSourceNode; fader: Fader; until: number }
 
 /** Plays every stem as one sample-locked loop and moves their volumes with the mood. */
 export class Player {
@@ -77,6 +111,15 @@ export class Player {
   readonly duration: number;
   private buffers: AudioBuffer[];
   private master: GainNode;
+  /** Between the loop and the master: turned down while a hit asks for room. */
+  private room: GainNode;
+  private roomFader: Fader;
+  private ducked = { until: 0, level: 1 };
+  private extras: Extras;
+  private shots: Shot[] = [];
+  private introShot: Shot | null = null;
+  /** A loop that is on its way out after end(). */
+  private leaving: { fader: Fader; sources: AudioBufferSourceNode[]; until: number } | null = null;
   private muted: boolean[];
   private target: number;
   private voices: Voice[] = [];
@@ -98,10 +141,22 @@ export class Player {
       bakeStem(channels, context.sampleRate, project, project.stems[i]).forEach((data, c) => buffer.copyToChannel(data, c));
       return buffer;
     });
+    this.extras = options.extras ?? {};
+    for (const [part, buffer] of [
+      [project.intro, this.extras.intro], [project.ending, this.extras.ending],
+      ...(project.hits ?? []).map((hit, i) => [hit, this.extras.hits?.[i]] as const),
+    ] as const) {
+      if (!part) continue;
+      if (!buffer) throw new Error(`No audio was given for ${part.file}`);
+      if (buffer.sampleRate !== context.sampleRate) throw new Error(`${part.file} was decoded at ${buffer.sampleRate} Hz, but this audio context runs at ${context.sampleRate} Hz`);
+    }
     this.muted = project.stems.map(() => false);
     this.target = project.moods[0].at;
     this.master = context.createGain();
     this.master.connect(options.output ?? context.destination);
+    this.room = context.createGain();
+    this.room.connect(this.master);
+    this.roomFader = new Fader(this.room.gain, 1, context.currentTime);
   }
 
   get playing(): boolean { return this.gate !== null; }
@@ -133,7 +188,12 @@ export class Player {
   }
   private volumeValue = 1;
 
-  /** Where the loop is. Bars and beats count from 0. */
+  /** Seconds until the intro is over and the loop starts. 0 without an intro. */
+  get introLeft(): number {
+    return this.playing && this.introShot ? Math.max(0, this.startedAt - this.context.currentTime) : 0;
+  }
+
+  /** Where the loop is. Bars and beats count from 0, and stay there during an intro. */
   get position(): { seconds: number; bar: number; beat: number } {
     if (!this.playing) return { seconds: 0, bar: 0, beat: 0 };
     const latency = (this.context as AudioContext).outputLatency || 0;
@@ -142,21 +202,26 @@ export class Player {
     return { seconds, bar: Math.floor(beats / this.project.beatsPerBar), beat: beats % this.project.beatsPerBar };
   }
 
-  /** Starts the loop. Call it from a click or tap: browsers keep audio off until then. */
-  play(options: { from?: number } = {}): void {
+  /** Starts the intro, if there is one, and then the loop. Call it from a click or tap: browsers keep audio off until then. */
+  play(options: PlayOptions = {}): void {
     const { context } = this;
-    if (context.state !== 'running' && 'close' in context) (context as AudioContext).resume().catch(() => {});
+    this.wake();
     if (this.playing) return;
+    this.silence(0.05); // whatever is left of the last time
     const rate = context.sampleRate;
     const start = Math.ceil((context.currentTime + LOOKAHEAD) * rate) / rate;
     const from = Math.floor((((options.from ?? 0) % this.duration) + this.duration) % this.duration * rate) / rate;
 
     const node = context.createGain();
-    node.connect(this.master);
+    node.connect(this.room);
     const fader = new Fader(node.gain, 0, start);
     fader.rampTo(this.project.gain, start, MIN_FADE, context.currentTime);
     this.gate = { node, fader };
-    this.startedAt = start - from;
+    const withIntro = this.extras.intro && this.project.intro && options.from === undefined && options.intro !== false;
+    const loop = withIntro ? start + introFrames(this.project, rate) / rate : start;
+    if (withIntro) this.shoot(this.extras.intro!, this.project.gain * this.project.intro!.gain, start);
+    this.introShot = withIntro ? this.shots[this.shots.length - 1] : null;
+    this.startedAt = loop - from;
     this.path = new Line(this.target, start);
     this.change = { from: this.target, start, end: start };
     this.voices = this.buffers.map((buffer, i) => {
@@ -165,22 +230,110 @@ export class Player {
       source.loop = true;
       const gain = context.createGain();
       source.connect(gain).connect(node);
-      source.start(start, from);
+      source.start(loop, from);
       return { source, fader: new Fader(gain.gain, this.level(i, this.target), start) };
     });
   }
 
   /** Fades out and stops. The next play() starts from the top. */
   stop(fade = 0.05): void {
-    if (!this.gate) return;
+    if (this.gate) this.leave(this.context.currentTime + LOOKAHEAD, Math.max(MIN_FADE, fade));
+    this.silence(fade);
+  }
+
+  /**
+   * Finishes the music: at the next bar the loop gives way to the ending. Without an ending the loop fades out.
+   * `playing` is false from here on. Returns the seconds until the last sound is over.
+   */
+  end(options: EndOptions = {}): number {
     const now = this.context.currentTime;
-    const seconds = Math.max(MIN_FADE, fade);
-    this.gate.fader.rampTo(0, now + LOOKAHEAD, seconds, now);
-    for (const { source } of this.voices) source.stop(now + LOOKAHEAD + seconds + 0.01);
-    const { node } = this.gate;
-    if (this.voices[0]) this.voices[0].source.onended = () => node.disconnect();
+    if (!this.gate) return Math.max(0, ...this.shots.map(({ until }) => until - now));
+    const { ending } = this.project;
+    const start = this.nextBoundary(options.on ?? 'bar', now + LOOKAHEAD);
+    const fade = Math.max(MIN_FADE, options.fade ?? (ending ? 0.05 : this.project.fadeBeats * secondsPerBeat(this.project)));
+    let until = start + fade;
+    if (this.introShot && this.startedAt > start) {
+      // The intro has not even finished. It leaves together with the loop.
+      this.introShot.fader.rampTo(0, start, fade, now);
+      this.introShot.source.stop(start + fade + 0.01);
+    }
+    if (ending) until = Math.max(until, this.shoot(this.extras.ending!, this.project.gain * ending.gain, start));
+    this.leave(start, fade);
+    return until - now;
+  }
+
+  /** Plays one of the project's hits on top of the music, in time with it. Works without the loop too. */
+  hit(name: string, options: HitOptions = {}): void {
+    const { hits = [] } = this.project;
+    const index = hits.findIndex((item) => item.name === name);
+    const hit = hits[index];
+    if (!hit) throw new Error(`No hit called "${name}". This project has: ${hits.map((item) => item.name).join(', ') || 'none'}`);
+    this.wake();
+    const now = this.context.currentTime;
+    const soon = now + LOOKAHEAD;
+    const start = this.playing ? this.nextBoundary(options.on ?? hit.on, soon) : soon;
+    const until = this.shoot(this.extras.hits![index], this.project.gain * hit.gain * (options.gain ?? 1), start);
+    if (hit.duck >= 1) return;
+    // Two hits at once: the quieter level and the later end count.
+    const together = this.ducked.until > start;
+    this.ducked = { until: Math.max(until, together ? this.ducked.until : 0), level: Math.min(hit.duck, together ? this.ducked.level : 1) };
+    this.roomFader.rampTo(this.ducked.level, start, DUCK, now);
+    this.roomFader.rampTo(1, Math.max(this.ducked.until, start + DUCK), UNDUCK, now);
+  }
+
+  /** Browsers keep audio asleep until a click or a tap. */
+  private wake(): void {
+    const { context } = this;
+    if (context.state !== 'running' && 'close' in context) (context as AudioContext).resume().catch(() => {});
+  }
+
+  /** Lets the loop fade from `start` and forgets about it. */
+  private leave(start: number, fade: number): void {
+    const { node, fader } = this.gate!;
+    fader.rampTo(0, start, fade, this.context.currentTime);
+    const sources = this.voices.map(({ source }) => source);
+    for (const source of sources) source.stop(start + fade + 0.01);
+    if (sources[0]) sources[0].onended = () => node.disconnect();
+    this.leaving = { fader, sources, until: start + fade };
     this.voices = [];
     this.gate = null;
+  }
+
+  /** Cuts everything that is still sounding or waiting to, except a loop that plays on. */
+  private silence(fade: number): void {
+    const now = this.context.currentTime;
+    const start = now + LOOKAHEAD;
+    const seconds = Math.max(MIN_FADE, fade);
+    const over = start + seconds;
+    if (this.leaving && this.leaving.until > over) {
+      this.leaving.fader.rampTo(0, start, seconds, now);
+      for (const source of this.leaving.sources) source.stop(over + 0.01);
+    }
+    this.leaving = null;
+    for (const { source, fader, until } of this.shots) {
+      if (until <= start) continue;
+      fader.rampTo(0, start, seconds, now);
+      source.stop(over + 0.01);
+    }
+    this.shots = [];
+    if (this.ducked.until > now) this.roomFader.rampTo(1, start, seconds, now);
+    this.ducked = { until: 0, level: 1 };
+  }
+
+  /** Plays a buffer once from `start`. Returns when it is over. */
+  private shoot(buffer: AudioBuffer, gain: number, start: number): number {
+    const { context } = this;
+    const node = context.createGain();
+    node.connect(this.master);
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(node);
+    source.onended = () => node.disconnect();
+    source.start(start);
+    const until = start + buffer.duration;
+    this.shots = this.shots.filter((shot) => shot.until > context.currentTime);
+    this.shots.push({ source, fader: new Fader(node.gain, gain, context.currentTime), until });
+    return until;
   }
 
   /** Moves to a mood by name. */
@@ -254,6 +407,12 @@ export interface LoadOptions extends PlayerOptions {
   context?: BaseAudioContext;
 }
 
+/** Picks the parts that play once out of a list in the order of `partsOf`. */
+export function sortExtras(project: Project, buffers: AudioBuffer[]): Extras {
+  const rest = buffers.slice(project.stems.length);
+  return { intro: project.intro && rest.shift(), ending: project.ending && rest.shift(), hits: rest };
+}
+
 /** Loads a MoodStems JSON file and the audio files beside it. */
 export async function loadMoodStems(url: string, options: LoadOptions = {}): Promise<Player> {
   const context = options.context ?? new AudioContext();
@@ -261,7 +420,7 @@ export async function loadMoodStems(url: string, options: LoadOptions = {}): Pro
   const response = await fetch(base);
   if (!response.ok) throw new Error(`Could not load ${url} (HTTP ${response.status})`);
   const project = parseProject(await response.json());
-  const buffers = await Promise.all(project.stems.map(async ({ file }) => {
+  const buffers = await Promise.all(partsOf(project).map(async ({ file }) => {
     const audio = await fetch(new URL(file, base));
     if (!audio.ok) throw new Error(`Could not load ${file} (HTTP ${audio.status})`);
     try {
@@ -270,5 +429,5 @@ export async function loadMoodStems(url: string, options: LoadOptions = {}): Pro
       throw new Error(`This browser could not decode ${file}`);
     }
   }));
-  return new Player(context, project, buffers, options);
+  return new Player(context, project, buffers.slice(0, project.stems.length), { ...options, extras: sortExtras(project, buffers) });
 }

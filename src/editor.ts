@@ -1,8 +1,8 @@
 import { checkStem, mixPeak } from './check.js';
 import { demoProject, demoStem } from './demo.js';
 import { bakeStem } from './bake.js';
-import { levelAt, loopFrames, parseProject, type Mood, type Project, type Stem, type SwitchOn } from './format.js';
-import { Player } from './player.js';
+import { levelAt, introFrames, loopFrames, parseProject, partsOf, secondsPerBeat, type Mood, type Project, type Stem, type SwitchOn } from './format.js';
+import { Player, sortExtras } from './player.js';
 import { texts, type Language, type Text } from './text.js';
 import { encodeWav } from './wav.js';
 import { readZip, writeZip, type ZipEntry } from './zip.js';
@@ -40,7 +40,7 @@ let t: Text = texts[language];
 /** Names from the demo are shown in the reader's language. Anything the user typed stays as typed. */
 const shown = (name: string): string => {
   const known = (t as unknown as Record<string, unknown>)[name];
-  return ['calm', 'tense', 'battle', 'mist', 'bells', 'pulse', 'clock', 'drums', 'horns'].includes(name) ? String(known) : name;
+  return ['calm', 'tense', 'battle', 'mist', 'bells', 'pulse', 'clock', 'drums', 'horns', 'alarm'].includes(name) ? String(known) : name;
 };
 
 const blank = (): Project => ({
@@ -88,7 +88,8 @@ function rebuild(): void {
   player = null;
   baked = [];
   if (context && project.stems.length > 0) {
-    player = new Player(context, project, project.stems.map(({ file }) => sources.get(file)!.buffer));
+    const buffers = partsOf(project).map(({ file }) => sources.get(file)!.buffer);
+    player = new Player(context, project, buffers.slice(0, project.stems.length), { extras: sortExtras(project, buffers) });
     baked = project.stems.map((stem) => bakeStem(sources.get(stem.file)!.channels, context.sampleRate, project, stem));
     player.volume = volume;
     applyMutes();
@@ -161,6 +162,7 @@ function render(): void {
   renderChecks();
   renderTiming();
   renderMoods();
+  renderExtras();
   renderUse();
   $('bars').replaceChildren(...Array.from({ length: Math.min(project.bars, 32) }, () => h('i', {}, h('b'))));
   $<HTMLButtonElement>('play').disabled = !player;
@@ -344,6 +346,11 @@ function renderChecks(): void {
       if (found.kind === 'padded') add(t.padded(name, ms(found.seconds)), t.skip, () => { stem.offset = Math.round(((stem.offset ?? 0) + found.seconds) * 1e5) / 1e5; });
       if (found.kind === 'repeats') add(t.repeats(name, found.bars), t.repeat, () => { stem.bars = found.bars; });
     }
+    if (project.intro) {
+      const { buffer } = sources.get(project.intro.file)!;
+      const gap = introFrames(project, context.sampleRate) / context.sampleRate - buffer.length / buffer.sampleRate;
+      if (gap > 0.01) add(t.introShort(ms(gap)));
+    }
     const peaks = project.moods.map((mood) => mixPeak(project, baked, mood.at));
     const worst = peaks.indexOf(Math.max(...peaks));
     if (peaks[worst] > 1) {
@@ -401,6 +408,68 @@ function renderMoods(): void {
     }) }, t.addMood));
 }
 
+/** The parts that play once. */
+function renderExtras(): void {
+  const { intro, ending, hits = [] } = project;
+  const percent = (part: object, key: string, label: string, max: number) => {
+    const values = part as Record<string, number>;
+    return h('label', {}, label, h('input', { type: 'number', inputMode: 'numeric', min: '0', max: String(max), value: String(Math.round(values[key] * 100)), onchange: (event: Event) => {
+      const input = event.target as HTMLInputElement;
+      const typed = Number(input.value);
+      if (input.value === '' || !Number.isFinite(typed)) { renderExtras(); return; }
+      edit(() => { values[key] = Math.min(max, Math.max(0, Math.round(typed))) / 100; });
+    } }));
+  };
+  const card = (title: string, file: string, listen: () => void, remove: () => void, ...fields: HTMLElement[]) => {
+    const { buffer } = sources.get(file)!;
+    return h('li', {},
+      h('h3', {}, title),
+      h('p', {}, `${file}, ${(buffer.length / buffer.sampleRate).toFixed(3)} s`),
+      h('div', { className: 'fields' }, ...fields),
+      h('div', { className: 'row' },
+        h('button', { type: 'button', disabled: !player, 'aria-label': `${t.listen} ${title}`, onclick: () => { listen(); drawPlay(); animate(); } }, t.listen),
+        h('button', { type: 'button', 'aria-label': `${t.remove} ${title}`, onclick: () => edit(remove) }, t.remove)));
+  };
+  const items: HTMLElement[] = [];
+  if (intro) {
+    items.push(card(t.intro, intro.file, () => { player!.stop(); player!.play(); }, () => { delete project.intro; },
+      h('label', {}, t.introBars, h('input', { type: 'number', inputMode: 'numeric', min: '1', max: '512', value: String(intro.bars), onchange: (event: Event) => {
+        const typed = Math.round(Number((event.target as HTMLInputElement).value));
+        if (!(typed >= 1)) { renderExtras(); return; }
+        edit(() => { intro.bars = Math.min(512, typed); });
+      } })),
+      percent(intro, 'gain', t.percent, 400)));
+  }
+  if (ending) {
+    items.push(card(t.ending, ending.file, () => {
+      // From a stopped player, half a bar of the loop first, so that you hear what the ending follows.
+      const bar = player!.duration / project.bars;
+      if (!player!.playing) player!.play({ from: player!.duration - bar / 2 });
+      player!.end();
+    }, () => { delete project.ending; }, percent(ending, 'gain', t.percent, 400)));
+  }
+  hits.forEach((hit, index) => {
+    const when = h('select', { onchange: (event: Event) => edit(() => { hit.on = (event.target as HTMLSelectElement).value as SwitchOn; }) },
+      ...(['now', 'beat', 'bar', 'loop'] as const).map((value) => h('option', { value }, t[value])));
+    when.value = hit.on;
+    items.push(card(t.hit(shown(hit.name)), hit.file, () => player!.hit(hit.name), () => { hits.splice(index, 1); if (hits.length === 0) delete project.hits; },
+      h('label', {}, t.name, h('input', { value: hit.name, maxLength: 40, onchange: (event: Event) => {
+        const value = (event.target as HTMLInputElement).value.trim();
+        if (value && !hits.some((other) => other.name === value)) edit(() => { hit.name = value; }); else renderExtras();
+      } })),
+      h('label', {}, t.starts, when),
+      percent(hit, 'gain', t.percent, 400),
+      percent(hit, 'duck', t.duck, 100)));
+  });
+  const adder = (label: string, kind: 'intro' | 'ending' | 'hits') => h('button', { type: 'button', disabled: !context, onclick: () => pick((files) => void addExtras(kind, files)) }, label);
+  $('extras').replaceChildren(
+    h('h2', {}, t.extras),
+    h('div', { className: 'stackv' },
+      h('p', {}, t.extrasHint),
+      items.length > 0 && h('ul', { id: 'partlist' }, ...items),
+      h('div', { className: 'row' }, !intro && adder(t.addIntro, 'intro'), !ending && adder(t.addEnding, 'ending'), adder(t.addHit, 'hits'))));
+}
+
 const slug = (): string => project.name.trim().toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') || 'music';
 const json = (): string => `${JSON.stringify(project, null, 2).replace(/\[\s+([\d.,\s]+?)\s+\]/g, (_, list: string) => `[${list.replace(/\s+/g, ' ')}]`)}\n`;
 const snippet = (): string => `import { loadMoodStems } from './moodstems.js';
@@ -409,7 +478,7 @@ const music = await loadMoodStems('${slug()}.json');
 startButton.onclick = () => music.play();
 
 music.setMood(${JSON.stringify(project.moods[project.moods.length - 1].name)});
-music.setIntensity(0.7);`;
+music.setIntensity(0.7);${project.hits ? `\nmusic.hit(${JSON.stringify(project.hits[0].name)});` : ''}${project.ending ? '\nmusic.end();' : ''}`;
 
 function renderUse(): void {
   const none = project.stems.length === 0;
@@ -463,7 +532,7 @@ function tick(): void {
   const { seconds, bar, beat } = player?.position ?? { seconds: 0, bar: 0, beat: 0 };
   const waiting = player?.waiting ?? 0;
   const target = project.moods.find((mood) => Math.abs(mood.at - (player?.intensity ?? 0)) < 0.005);
-  $('status').textContent = !on ? t.stopped : waiting > 0.05 && target ? t.next(shown(target.name), waiting.toFixed(1)) : t.at(bar + 1, beat + 1);
+  $('status').textContent = !on ? t.stopped : player!.introLeft > 0.05 ? t.introNow(player!.introLeft.toFixed(1)) : waiting > 0.05 && target ? t.next(shown(target.name), waiting.toFixed(1)) : t.at(bar + 1, beat + 1);
   const cells = $('bars').children;
   const done = on ? (seconds / player!.duration) * cells.length : 0;
   for (let i = 0; i < cells.length; i++) (cells[i].firstElementChild as HTMLElement).style.width = `${Math.min(1, Math.max(0, done - i)) * 100}%`;
@@ -558,24 +627,58 @@ async function takeFiles(files: File[]): Promise<void> {
 
 async function openProject(main: ZipEntry, entries: ZipEntry[]): Promise<void> {
   const next = parseProject(JSON.parse(new TextDecoder().decode(main.bytes)));
-  const found = next.stems.map((stem) => entries.find(({ name }) => baseName(name) === baseName(stem.file)));
-  const missing = next.stems.filter((_, i) => !found[i]).map(({ file }) => baseName(file));
+  const parts = partsOf(next);
+  const found = parts.map((part) => entries.find(({ name }) => baseName(name) === baseName(part.file)));
+  const missing = parts.filter((_, i) => !found[i]).map(({ file }) => baseName(file));
   if (missing.length > 0) { say(t.missing([...new Set(missing)].join(', '))); return; }
-  const loaded: [Stem, Source][] = [];
-  for (const [i, stem] of next.stems.entries()) {
-    const source = await decode(stem.file, found[i]!.bytes);
+  const loaded: [{ file: string }, Source][] = [];
+  for (const [i, part] of parts.entries()) {
+    const source = await decode(part.file, found[i]!.bytes);
     if (!source) return;
-    loaded.push([stem, source]);
+    loaded.push([part, source]);
   }
   edit(() => {
     sources = new Map();
-    for (const [stem, source] of loaded) { stem.file = safeName(baseName(stem.file)); sources.set(stem.file, source); }
+    for (const [part, source] of loaded) { part.file = safeName(baseName(part.file)); sources.set(part.file, source); }
     project = next;
     openStem = -1;
     muted.clear();
     solo.clear();
   });
   say('');
+}
+
+/** Empties the project, except for an intro, ending or hits that the user added to the demo. */
+function keepExtras(): void {
+  const own = (part?: { file: string }) => part !== undefined && !sources.get(part.file)!.demo;
+  const { intro, ending } = project;
+  const hits = project.hits?.filter(own);
+  project = { ...blank(), ...(own(intro) && { intro }), ...(own(ending) && { ending }), ...(hits?.length && { hits }) };
+  sources = new Map(partsOf(project).map(({ file }) => [file, sources.get(file)!]));
+}
+
+/** Bars that fit in an intro file. What is left over rings on under the loop. */
+const wholeBars = ({ buffer }: Source): number =>
+  Math.min(512, Math.max(1, Math.floor((buffer.length / buffer.sampleRate + 0.05) / (project.beatsPerBar * secondsPerBeat(project)))));
+
+async function addExtras(kind: 'intro' | 'ending' | 'hits', files: File[]): Promise<void> {
+  for (const file of kind === 'hits' ? files : files.slice(0, 1)) {
+    const source = await decode(file.name, new Uint8Array(await file.arrayBuffer()));
+    if (!source) continue;
+    edit(() => {
+      const name = safeName(file.name);
+      sources.set(name, source);
+      if (kind === 'ending') project.ending = { file: name, gain: 1 };
+      if (kind === 'intro') project.intro = { file: name, bars: wholeBars(source), gain: 1 };
+      if (kind === 'hits') {
+        const hits = (project.hits ??= []);
+        const base = file.name.replace(/\.[^.]+$/, '').slice(0, 36) || 'hit';
+        let title = base;
+        for (let n = 2; hits.some((hit) => hit.name === title); n++) title = `${base} ${n}`;
+        hits.push({ name: title, file: name, gain: 1, on: 'beat', duck: 0.6 });
+      }
+    });
+  }
 }
 
 async function addStems(entries: ZipEntry[]): Promise<void> {
@@ -589,11 +692,12 @@ async function addStems(entries: ZipEntry[]): Promise<void> {
   const hadDemo = demoOnly();
   let guess: { bpm: number; bars: number } | null = null;
   edit(() => {
-    if (hadDemo) { project = blank(); sources = new Map(); }
+    if (hadDemo) keepExtras();
     if (project.stems.length === 0) {
       const longest = decoded.reduce((a, b) => (b.source.buffer.length > a.source.buffer.length ? b : a));
       guess = guessTiming(longest.name, longest.source.buffer.length / longest.source.buffer.sampleRate);
       Object.assign(project, guess);
+      if (project.intro) project.intro.bars = wholeBars(sources.get(project.intro.file)!);
     }
     for (const { name, source } of decoded) {
       const file = safeName(name);
@@ -644,7 +748,7 @@ async function saveZip(): Promise<void> {
   const text = (value: string) => new TextEncoder().encode(value);
   await saveFile(`${slug()}.zip`, writeZip([
     { name: `${slug()}.json`, bytes: text(json()) },
-    ...project.stems.map(({ file }) => ({ name: file, bytes: sourceBytes(file) })),
+    ...partsOf(project).map(({ file }) => ({ name: file, bytes: sourceBytes(file) })),
     { name: 'moodstems.js', bytes: text(PLAYER_SOURCE) },
     { name: 'example.html', bytes: text(EXAMPLE_PAGE.replaceAll('PROJECT_FILE', encodeURIComponent(`${slug()}.json`))) },
   ]));
@@ -669,7 +773,7 @@ async function loadDemo(keepUndo: boolean): Promise<void> {
   const next = demoProject();
   say(t.loading, true);
   const loaded = new Map<string, Source>();
-  for (const { file } of next.stems) loaded.set(file, await demoSource(file));
+  for (const { file } of partsOf(next)) loaded.set(file, await demoSource(file));
   if (keepUndo) remember();
   project = next;
   sources = loaded;
@@ -701,9 +805,9 @@ function save(): void {
     try {
       const store = db.transaction('kept', 'readwrite').objectStore('kept');
       store.put(JSON.stringify(project), 'project');
-      const now = project.stems.map(({ file }) => sources.get(file));
+      const now = partsOf(project).map(({ file }) => sources.get(file));
       if (now.length !== saved.length || now.some((source, i) => source !== saved[i])) {
-        store.put(project.stems.map(({ file }): KeptFile => ({ name: file, bytes: sources.get(file)!.demo ? null : sourceBytes(file) })), 'files');
+        store.put(partsOf(project).map(({ file }): KeptFile => ({ name: file, bytes: sources.get(file)!.demo ? null : sourceBytes(file) })), 'files');
         saved = now;
       }
     } catch { /* storage full or blocked: the work is still on screen */ }
@@ -727,7 +831,7 @@ async function restore(): Promise<boolean> {
     const next = parseProject(JSON.parse(kept));
     const files = (await read<KeptFile[]>('files')) ?? [];
     const loaded = new Map<string, Source>();
-    for (const { file } of next.stems) {
+    for (const { file } of partsOf(next)) {
       const entry = files.find(({ name }) => name === file);
       const source = entry && (entry.bytes ? await decode(file, entry.bytes) : await demoSource(file));
       if (!source) return false;

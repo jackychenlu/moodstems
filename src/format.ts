@@ -19,6 +19,31 @@ export interface Stem {
   bars?: number;
 }
 
+/** Plays once before the loop. */
+export interface Intro {
+  file: string;
+  /** Bars until the loop starts. The file may ring on past that. */
+  bars: number;
+  gain: number;
+}
+
+/** Plays once when the music ends. */
+export interface Ending {
+  file: string;
+  gain: number;
+}
+
+/** Plays once on top of the loop: a boss appears, a wave is won. */
+export interface Hit {
+  name: string;
+  file: string;
+  gain: number;
+  /** When it may begin. */
+  on: SwitchOn;
+  /** How loud the loop stays meanwhile. 1 leaves it alone. */
+  duck: number;
+}
+
 export interface Project {
   format: 'moodstems';
   version: 1;
@@ -34,6 +59,9 @@ export interface Project {
   gain: number;
   moods: Mood[];
   stems: Stem[];
+  intro?: Intro;
+  ending?: Ending;
+  hits?: Hit[];
 }
 
 const SWITCH_ON = ['now', 'beat', 'bar', 'loop'];
@@ -92,6 +120,34 @@ export function parseProject(input: unknown): Project {
     return out;
   });
 
+  const gain = (value: unknown, where: string) => (value === undefined ? 1 : number(value, where, 0, 4));
+  const extras: Pick<Project, 'intro' | 'ending' | 'hits'> = {};
+  if (input.intro !== undefined) {
+    if (!isObject(input.intro)) say('intro', 'must be an object');
+    else extras.intro = { file: text(input.intro.file, 'intro.file'), bars: number(input.intro.bars, 'intro.bars', 1, 512, true), gain: gain(input.intro.gain, 'intro.gain') };
+  }
+  if (input.ending !== undefined) {
+    if (!isObject(input.ending)) say('ending', 'must be an object');
+    else extras.ending = { file: text(input.ending.file, 'ending.file'), gain: gain(input.ending.gain, 'ending.gain') };
+  }
+  if (input.hits !== undefined) {
+    if (!Array.isArray(input.hits)) say('hits', 'must be a list');
+    const hits = (Array.isArray(input.hits) ? input.hits : []).map((hit: unknown, i): Hit => {
+      const where = `hits[${i}]`;
+      if (!isObject(hit)) { say(where, 'must be an object'); return { name: '', file: '', gain: 1, on: 'beat', duck: 1 }; }
+      if (hit.on !== undefined && !SWITCH_ON.includes(hit.on as string)) say(`${where}.on`, `must be one of ${SWITCH_ON.join(', ')}`);
+      return {
+        name: text(hit.name, `${where}.name`),
+        file: text(hit.file, `${where}.file`),
+        gain: gain(hit.gain, `${where}.gain`),
+        on: (hit.on as SwitchOn | undefined) ?? 'beat',
+        duck: hit.duck === undefined ? 1 : number(hit.duck, `${where}.duck`, 0, 1),
+      };
+    });
+    hits.forEach((hit, i) => { if (hit.name && hits.findIndex((other) => other.name === hit.name) !== i) say(`hits[${i}].name`, `"${hit.name}" is used twice`); });
+    extras.hits = hits;
+  }
+
   if (!SWITCH_ON.includes(input.switchOn as string)) say('switchOn', `must be one of ${SWITCH_ON.join(', ')}`);
   const project: Project = {
     format: 'moodstems',
@@ -105,6 +161,7 @@ export function parseProject(input: unknown): Project {
     gain: input.gain === undefined ? 1 : number(input.gain, 'gain', 0, 4),
     moods,
     stems,
+    ...extras,
   };
   if (problems.length > 0) throw new Error(`This MoodStems file has problems:\n- ${problems.join('\n- ')}`);
   return project;
@@ -121,8 +178,16 @@ export function levelAt(levels: readonly number[], moods: readonly Mood[], inten
   return levels[moods.length - 1];
 }
 
+/** Everything in a project that has a file, stems first. */
+export const partsOf = (project: Project): { file: string }[] =>
+  [...project.stems, ...(project.intro ? [project.intro] : []), ...(project.ending ? [project.ending] : []), ...(project.hits ?? [])];
+
 export const secondsPerBeat = (project: Project): number => 60 / project.bpm;
 
 /** The loop as a whole number of samples. Every stem is cut to exactly this length. */
 export const loopFrames = (project: Project, sampleRate: number): number =>
   Math.round(project.bars * project.beatsPerBar * secondsPerBeat(project) * sampleRate);
+
+/** The same for the intro, so that the loop starts on a sample. */
+export const introFrames = (project: Project, sampleRate: number): number =>
+  Math.round((project.intro?.bars ?? 0) * project.beatsPerBar * secondsPerBeat(project) * sampleRate);

@@ -15,7 +15,14 @@ import { biggestStep, render } from './helpers.mjs';
 const RATE = 24000;
 const html = await readFile(new URL('../dist/site/index.html', import.meta.url), 'utf8');
 
-async function open(t, { language = 'en', seconds = 8 } = {}) {
+/** The little of IndexedDB that the page uses, on top of a Map that outlives the page. */
+const storage = (kept) => {
+  const later = (result) => { const request = { result }; setTimeout(() => request.onsuccess?.()); return request; };
+  const store = { put: (value, key) => kept.set(key, structuredClone(value)), get: (key) => later(structuredClone(kept.get(key))) };
+  return { open: () => later({ transaction: () => ({ objectStore: () => store }) }) };
+};
+
+async function open(t, { language = 'en', seconds = 8, kept, stems = 6 } = {}) {
   const errors = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', (error) => errors.push(error));
@@ -27,6 +34,7 @@ async function open(t, { language = 'en', seconds = 8 } = {}) {
       Object.defineProperty(w.navigator, 'language', { value: language });
       w.AudioContext = function () { return (context = new OfflineAudioContext(2, seconds * RATE, RATE)); };
       Object.assign(w, { structuredClone, TextEncoder, TextDecoder, Blob, Response, DecompressionStream, Uint8Array, Float32Array, ArrayBuffer });
+      if (kept) w.indexedDB = storage(kept);
       w.moodstemsSave = async (name, blob) => { saved.push({ name, bytes: new Uint8Array(await blob.arrayBuffer()) }); };
     },
   });
@@ -52,7 +60,7 @@ async function open(t, { language = 'en', seconds = 8 } = {}) {
     await until(() => saved.length > count, 'the JSON');
     return JSON.parse(new TextDecoder().decode(saved.at(-1).bytes));
   };
-  await until(() => names().length === 6, 'the demo');
+  await until(() => names().length === stems, stems === 6 ? 'the demo' : 'the work from last time');
   return { window, $, all, until, button, change, give, names, json, saved, errors, context: () => context };
 }
 
@@ -177,6 +185,110 @@ test('a project saved as zip opens again the same, and files that are not projec
   await page.until(() => page.$('#notice').textContent === 'This browser cannot read notes.wav.', 'a decode error');
 });
 
+/** Presses a button that opens the file picker, and picks. */
+const choose = (page, label, ...files) => {
+  const input = page.$('#files');
+  input.click = () => {};
+  page.button(label, '#extras').click();
+  Object.defineProperty(input, 'files', { configurable: true, value: files.map(({ name, bytes }) => ({ name, arrayBuffer: async () => bytes.slice().buffer })) });
+  input.dispatchEvent(new page.window.Event('change'));
+};
+const partNames = (page) => page.all('#partlist h3').map((node) => node.textContent);
+
+test('an intro, an ending and hits can be added, set, checked, saved in the zip and opened again', async (t) => {
+  const page = await open(t);
+  assert.deepEqual(partNames(page), ['Ending', 'Hit: alarm'], 'the demo has some');
+  choose(page, 'Add an intro', tone('lead in.wav', 4.7));
+  await page.until(() => partNames(page).length === 3, 'the intro');
+  page.give(tone('pad.wav', 8), tone('drum.wav', 8, 90)); // 4 bars at 120 BPM
+  await page.until(() => page.names().length === 2, 'stems');
+  assert.deepEqual(partNames(page), ['Intro'], 'the intro stays, the parts of the demo go');
+  assert.equal((await page.json()).intro.bars, 2, 'two whole bars at the new tempo');
+  choose(page, 'Add an ending', tone('end.wav', 1));
+  await page.until(() => partNames(page).length === 2, 'the ending');
+  choose(page, 'Add a hit', tone('boss.wav', 1, 100), tone('boss.wav', 1, 150));
+  await page.until(() => partNames(page).length === 4, 'two hits');
+  assert.deepEqual(partNames(page), ['Intro', 'Ending', 'Hit: boss', 'Hit: boss 2']);
+
+  const field = (part, label) => page.all('#partlist li')[part].querySelectorAll('label').values().find((node) => node.textContent.startsWith(label)).querySelector('input,select');
+  page.change(field(2, 'Loop meanwhile'), '25');
+  page.change(field(3, 'Name'), 'boss'); // taken, so it stays
+  page.change(field(3, 'Name'), 'win');
+  page.change(field(3, 'Starts on'), 'now');
+  page.change(field(1, 'Volume'), '150');
+  page.change(field(0, 'Bars before'), '3');
+  assert.match(page.$('#checks li').firstChild.textContent, /^The intro ends 1\.3 s before the loop starts/);
+  page.change(field(0, 'Bars before'), '2');
+  assert.equal(page.$('#checks li'), null);
+  const before = await page.json();
+  assert.deepEqual([before.intro, before.ending, before.hits], [
+    { file: 'lead-in.wav', bars: 2, gain: 1 }, { file: 'end.wav', gain: 1.5 },
+    [{ name: 'boss', file: 'boss.wav', gain: 1, on: 'beat', duck: 0.25 }, { name: 'win', file: 'boss-2.wav', gain: 1, on: 'now', duck: 0.6 }],
+  ]);
+  assert.match(page.$('#use pre').textContent, /music\.hit\("boss"\);\nmusic\.end\(\);/);
+
+  page.button('Save everything as .zip').click();
+  await page.until(() => page.saved.at(-1).name.endsWith('.zip'), 'the zip');
+  const zip = page.saved.at(-1);
+  assert.deepEqual((await readZip(zip.bytes)).map(({ name }) => name).slice(1, 7), ['pad.wav', 'drum.wav', 'lead-in.wav', 'end.wav', 'boss.wav', 'boss-2.wav']);
+  page.button('Start empty').click();
+  assert.deepEqual(partNames(page), []);
+  page.give(zip);
+  await page.until(() => page.names().length === 2, 'the project again');
+  assert.deepEqual(await page.json(), before);
+  for (const title of ['Hit: win', 'Hit: boss', 'Ending', 'Intro']) page.$(`[aria-label="Remove ${title}"]`).click();
+  const after = await page.json();
+  assert.deepEqual(['intro', 'ending', 'hits'].filter((key) => key in after), []);
+  assert.deepEqual(page.errors, []);
+});
+
+test('a reload brings back the stems, intro, ending and hits', async (t) => {
+  const kept = new Map();
+  const page = await open(t, { kept });
+  page.give(tone('pad.wav', 8));
+  await page.until(() => page.names().length === 1, 'a stem');
+  choose(page, 'Add an intro', tone('in.wav', 2));
+  await page.until(() => partNames(page).length === 1, 'the intro');
+  choose(page, 'Add a hit', tone('hey.wav', 0.5));
+  await page.until(() => partNames(page).length === 2, 'the hit');
+  await page.until(() => kept.get('files')?.length === 3 && kept.get('project').includes('hey.wav'), 'the browser storage');
+  const again = await open(t, { kept, stems: 1 });
+  assert.deepEqual(partNames(again), ['Intro', 'Hit: hey']);
+  assert.deepEqual(await again.json(), await page.json());
+});
+
+test('Listen plays each part where the game would, and the status says when the loop starts', async (t) => {
+  const page = await open(t, { seconds: 12 });
+  page.give(tone('pad.wav', 8));
+  await page.until(() => page.names().length === 1, 'a stem');
+  choose(page, 'Add an intro', tone('in.wav', 2, 330));
+  await page.until(() => partNames(page).length === 1, 'the intro');
+  choose(page, 'Add an ending', tone('out.wav', 1, 550));
+  await page.until(() => partNames(page).length === 2, 'the ending');
+  choose(page, 'Add a hit', tone('hey.wav', 0.5, 770));
+  await page.until(() => partNames(page).length === 3, 'the hit');
+  const listen = (title) => page.$(`[aria-label="Listen ${title}"]`).click();
+  const seen = [];
+  const look = () => seen.push([page.$('#status').textContent, page.$('#play').getAttribute('aria-label')]);
+  const out = await render(page.context(), [
+    { time: 0.5, run: () => { listen('Intro'); look(); } },
+    { time: 4, run: () => { listen('Hit: hey'); } },
+    { time: 5, run: () => { listen('Ending'); look(); } },
+    { time: 9, run: () => { listen('Ending'); look(); } },
+  ]);
+  assert.deepEqual(seen, [['Intro, loop in 2.0 s', 'Stop'], ['Stopped', 'Play'], ['Stopped', 'Play']]);
+  /** How much of one pitch there is in a tenth of a second. */
+  const has = (hz, from) => {
+    let [re, im] = [0, 0];
+    const start = Math.round(from * RATE);
+    for (let i = 0; i < RATE / 10; i++) { re += out[start + i] * Math.cos((2 * Math.PI * hz * i) / RATE); im += out[start + i] * Math.sin((2 * Math.PI * hz * i) / RATE); }
+    return Math.hypot(re, im) / (RATE / 20) > 0.1;
+  };
+  const heard = (from) => [220, 330, 550, 770].filter((hz) => has(hz, from));
+  assert.deepEqual([1, 3, 4.6, 5.7, 6.6, 8, 9.5, 10.3, 11.5].map(heard), [[330], [220], [220, 770], [220], [550], [], [220], [550], []]);
+  assert.deepEqual(page.errors, []);
+});
+
 test('the zip works as a game would use it: served over http, loaded by its own copy of the player', async (t) => {
   const page = await open(t);
   page.button('Save everything as .zip').click();
@@ -196,6 +308,8 @@ test('the zip works as a game would use it: served over http, loaded by its own 
     const base = `http://127.0.0.1:${server.address().port}`;
     const music = await loadMoodStems(`${base}/night-watch.json`, { context });
     assert.equal(music.project.stems.length, 6);
+    assert.deepEqual([music.project.ending.file, music.project.hits[0].name], ['nightfall.wav', 'alarm']);
+    music.hit('alarm');
     music.play();
     const out = (await context.startRendering()).getChannelData(0);
     assert.ok(out.some((x) => Math.abs(x) > 0.05));

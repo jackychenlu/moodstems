@@ -74,5 +74,11 @@ test('the demo is a valid project whose stems loop cleanly and never distort tog
     const peak = mixPeak(p, stems, x);
     assert.ok(peak > 0.2 && peak < 0.97, `peak ${peak} at ${x}`);
   }
+  const loudest = (channels) => Math.max(...channels.map((data) => data.reduce((max, x) => Math.max(max, Math.abs(x)), 0)));
+  for (const part of [p.ending, ...p.hits]) {
+    const channels = demoStem(part.file, rate);
+    assert.ok(loudest(channels.map((data) => data.slice(-50))) < 0.002, `${part.file} dies away before it ends`);
+    assert.ok(channels[0][0] === 0 && loudest(channels) * part.gain * p.gain + (part.duck ?? 0) * mixPeak(p, stems, 1) < 1, `${part.file} fits on top`);
+  }
   assert.deepEqual(demoStem('drums.wav', 8000), demoStem('drums.wav', 8000));
 });
