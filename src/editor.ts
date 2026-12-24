@@ -478,7 +478,7 @@ const music = await loadMoodStems('${slug()}.json');
 startButton.onclick = () => music.play();
 
 music.setMood(${JSON.stringify(project.moods[project.moods.length - 1].name)});
-music.setIntensity(0.7);${project.hits ? `\nmusic.hit(${JSON.stringify(project.hits[0].name)});` : ''}${project.ending ? '\nmusic.end();' : ''}`;
+music.setIntensity(0.7);${project.hits ? `\nconst onBigMoment = () => music.hit(${JSON.stringify(project.hits[0].name)});` : ''}${project.ending ? '\nconst onGameOver = () => music.end();' : ''}`;
 
 function renderUse(): void {
   const none = project.stems.length === 0;

@@ -38,6 +38,7 @@ startButton.onclick = () => music.play(); // 瀏覽器規定要先點一下才�
 music.setMood('battle');   // 等下一小節才換，或照專案的設定
 music.setIntensity(0.7);   // 也可以直接跟著遊戲的危險程度走，馬上生效
 
+// 之後，播放途中
 music.hit('boss');         // 疊在音樂上，落在下一拍
 music.end();               // 到下一小節換成結尾
 ```
