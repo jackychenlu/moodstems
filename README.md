@@ -1,31 +1,81 @@
-# MoodStems
+<div align="center">
 
-[繁體中文](README.zh-TW.md)
+<h1>MoodStems 🎚️</h1>
 
-Drop the stems of a song into a web page, say how loud each one is when things are calm, tense or a fight, and hear the music move between them in time. Then take the result into your web game with a player of about 4.8 kB (gzipped).
+<p align="center">
+  <img src="https://img.shields.io/badge/player-about%204.8%20kB%20gzipped-c93a2b?style=for-the-badge" alt="player: about 4.8 kB gzipped">
+  <img src="https://img.shields.io/badge/editor-one%20HTML%20file-6d3f7c?style=for-the-badge" alt="editor: one HTML file">
+  <img src="https://img.shields.io/badge/your%20audio-stays%20in%20the%20browser-27717a?style=for-the-badge" alt="your audio: stays in the browser">
+  <img src="https://img.shields.io/badge/license-MIT-241828?style=for-the-badge" alt="license: MIT">
+</p>
 
-- **Editor:** one HTML file. No account, no server, no upload. Your audio stays in the browser.
-- **Intensity slider:** every stem has a level per mood, and the slider moves through all of them at once.
-- **Intro, ending and hits:** an intro that leads into the loop, an ending that closes it on the bar, and one-off hits (a boss appears, a wave is won) that land on the beat while the loop makes room.
-- **Checks:** it tells you which file is too short, padded with silence or too loud together with the rest, and offers the fix.
-- **Export:** a zip with the JSON, your audio, the player and a working example page.
+<h3>English | <a href="README.zh-TW.md">繁體中文</a></h3>
 
-MIT licence. The demo music is synthesised by the code in this repository, so there are no recordings to clear.
+Drop the stems of a song into a web page, say how loud each one is when things are<br>
+<b>calm</b>, <b>tense</b> or <b>a fight</b>, and hear the music move between them in time.
 
-## Try it
+<br>
+
+![The editor with the demo song: one row per stem, one colour per mood, and the level of each stem in each mood](docs/editor.png)
+
+</div>
+
+Then take the result into your web game with a small player. The demo music is synthesised by the code in this repository, so there are no recordings to clear.
+
+## Features 🎯
+
+- [x] **Editor:** one HTML file. No account, no server, no upload
+- [x] **Intensity slider:** every stem has a level per mood, and the slider moves through all of them at once
+- [x] **Changes in time:** on the beat, the next bar or the end of the loop
+- [x] **Intro and ending:** an intro that leads into the loop, an ending that closes it on the bar
+- [x] **Hits:** a boss appears, a wave is won. They land on the beat while the loop makes room
+- [x] **Checks:** it says which file is too short, padded with silence or too loud together with the rest, and offers the fix
+- [x] **Export:** a zip with the JSON, your audio, the player and a working example page
+
+## Requirements 📦
+
+| You need | For |
+| :-- | :-- |
+| Node and npm | Building the editor once |
+| A browser with Web Audio | The editor and the player |
+| Stems from your music software | Your own music. The demo song is built in |
+
+## Quick start 🚀
 
 ```sh
+git clone https://github.com/jackychenlu/moodstems.git
+cd moodstems
 npm install
 npm run build
 ```
 
 Then open `dist/site/index.html` in a browser. It also works straight from disk.
 
-Export your stems from your music software at the same tempo, all from bar 1 and all the same length. A stem that is shorter by a whole number of bars can repeat. WAV is the safest format, because MP3 and AAC add silence at the start that browsers do not all remove in the same way.
+1. Drop your stems on the page, or press play and listen to the demo song first.
+2. Drag the numbers: one level per stem and mood.
+3. Move the slider at the top while it plays, and listen to the changes.
+4. Read **Checks**, press the fixes you want, and export the zip.
+
+### Preparing your stems
+
+Export them at the same tempo, all from bar 1 and all the same length. A stem that is shorter by a whole number of bars can repeat. WAV is the safest format, because MP3 and AAC add silence at the start that browsers do not all remove in the same way.
 
 An intro may ring on past its last bar: say how many bars it has, and the loop starts under the tail. An ending and hits can be any length.
 
-## Use it in a game
+## How it works 🧭
+
+```mermaid
+flowchart LR
+    F["Your stems<br>pad.wav, drums.wav …"] --> E["Editor<br>levels per mood"]
+    E --> Z["Zip<br>JSON, audio, player,<br>example page"]
+    Z --> P["Player in your game"]
+    G["setMood('battle')<br>setIntensity(0.7)<br>hit('boss')"] --> P
+    P --> O["Every stem starts at one moment<br>and changes on the beat"]
+```
+
+Browsers loop exactly the samples they are given. Two files that differ by one sample drift apart a little more on every pass. MoodStems cuts every stem to the same whole number of samples before it plays, and starts them all at one moment on the audio clock, so there is nothing left to drift. It also smooths the last 10 ms of each loop so that it does not click.
+
+## Use it in a game 🕹️
 
 Unpack the zip next to your game and serve it over http.
 
@@ -60,7 +110,7 @@ It is safe to call `setMood` or `setIntensity` every frame. Asking again for the
 
 The package is not on npm. Use `moodstems.js` from the zip, or `dist/moodstems.min.js` after a build.
 
-## The file
+## The file 📄
 
 ```json
 {
@@ -96,11 +146,7 @@ The package is not on npm. Use `moodstems.js` from the zip, or `dist/moodstems.m
 - Players from before these parts existed ignore them and play the loop. Take the new `moodstems.js` from the zip to hear them.
 - A broken file is refused with a list of everything that is wrong and where.
 
-## How the stems stay together
-
-Browsers loop exactly the samples they are given. Two files that differ by one sample drift apart a little more on every pass. MoodStems cuts every stem to the same whole number of samples before it plays, and starts them all at one moment on the audio clock, so there is nothing left to drift. It also smooths the last 10 ms of each loop so that it does not click.
-
-## What has been tested, and what has not
+## What has been tested, and what has not ✅
 
 `npm test` runs 65 tests. The sound tests render real audio through [node-web-audio-api](https://github.com/ircam-ismm/node-web-audio-api), a Web Audio engine for Node, and look at the samples:
 
@@ -109,17 +155,35 @@ Browsers loop exactly the samples they are given. Two files that differ by one s
 - The loop starts on the exact sample where the intro's bars end, the ending on the bar, and a hit on its beat. 600 random hits, endings, stops and starts never click.
 - The page runs in a simulated browser (jsdom): add files, drag levels, undo, export a zip, open it again, load it over http.
 
-**Not tested yet:** no version of this has been heard or seen in a real browser or on a phone. That includes the layout, touch, sound delay on each browser and on Bluetooth, and how the demo music sounds. Compressed files (MP3, OGG, M4A, FLAC) have not been tried in a browser either; the tests use WAV. If something is off, please open an issue with your browser and device.
+**Not tested yet:** no person has heard or tried this in a browser or on a phone. The picture above shows that the editor opens and draws in headless Chromium 158 on Linux, and no more than that. Still open: the layout on a phone, touch, sound delay on each browser and on Bluetooth, and how the demo music sounds. Compressed files (MP3, OGG, M4A, FLAC) have not been tried in a browser either; the tests use WAV. If something is off, please open an issue with your browser and device.
 
 On Linux the tests need PipeWire's library (`libpipewire-0.3-0t64` on Ubuntu 24.04), because node-web-audio-api links to it.
 
-## Limits
+## Limits ⚠️
 
 - Everything is decoded into memory: about 23 MB for one minute of one stereo stem at 48 kHz. Keep loops short on phones.
 - One loop per project, with one intro and one ending.
 - The check for distortion looks at the loop. It does not add hits on top.
 - Web only. The JSON is simple enough to read elsewhere, but there is no Unity or Godot player.
 
-## Related
+## Questions 🤔
+
+### ❓ I pressed play in my game and hear nothing
+
+Browsers need a click or a tap before a page may make sound. Call `music.play()` from a button, as in the example.
+
+### ❓ There is a gap where the loop starts again
+
+Look at **Checks**. A file that is a little too short or starts with silence is the usual cause, and the button there fixes it.
+
+### ❓ Can I use it in Unity or Godot?
+
+There is no player for them. The JSON is simple enough to read yourself.
+
+## Similar tools 🧰
 
 [orchestre-js](https://github.com/ClementRivaille/orchestre-js) is a code library for layered music in web games. [SoundQuest](https://github.com/pascalmmk/soundquest) is a stem mixer with game states that runs on its own server. [Amplitude](https://github.com/AmplitudeAudio/sdk) is a full audio engine for native games.
+
+## License 📝
+
+MIT, see [LICENSE](LICENSE).
